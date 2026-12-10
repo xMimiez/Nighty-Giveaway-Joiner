@@ -31,7 +31,7 @@ A message is only treated as a giveaway when it has a real way to join (a join b
 | Missed giveaways | Scan your servers for giveaways that are still running, on demand or at startup. Incomplete scans resume. |
 | Win detection | Needs an actual mention of your account next to a win phrase. The prize is taken from the joined giveaway. |
 | Prize claiming | After a win, watches for ticket or DM instructions and can open the ticket, send a message or DM the host. |
-| Captchas | Optional FlareSolverr integration for Giveaway Boat captchas, with an installer in the tab. |
+| Captchas | When a giveaway asks for captcha verification, you get a webhook alert with the verify link (and an optional ping) so you can solve it yourself. |
 | Exclusions | Ignore chosen servers and channels. |
 | Webhook logs | Joins, wins, captchas and problems are sent to a channel as Discord Components V2 cards. |
 
@@ -71,7 +71,6 @@ json/GIVEAWAY_JOINER/giveaway_tokens.json        Extra account tokens
 json/GIVEAWAY_JOINER/giveaway_stats.json         Totals and recent activity
 json/GIVEAWAY_JOINER/giveaway_history.json       Joined giveaways
 json/GIVEAWAY_JOINER/giveaway_fp_patterns.json   False-positive patterns
-json/GIVEAWAY_JOINER/flaresolverr/               FlareSolverr, if installed
 logs/giveaway.log                                Debug log
 ```
 
