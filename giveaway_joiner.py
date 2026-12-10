@@ -14,6 +14,9 @@
 #   github.com/xmimiez/Nighty-Giveaway-Joiner and shows a Later / Open
 #   repository dialog when a newer version exists. Nothing is downloaded or run.
 # - No emojis anywhere in the UI, logs or commands.
+# - Local data now lives in json/GIVEAWAY_JOINER. An existing json/gw_joiner
+#   folder (settings, tokens, stats, history, FlareSolverr) is moved there
+#   automatically on first load.
 
 # --- 1.4.0 ---
 # - New dashboard: live status, Start/Stop and Scan buttons, stat tiles and a
@@ -394,7 +397,8 @@ def giveaway_Joiner():
 
             # --- Paths ---
             self.scripts_path = getScriptsPath()
-            self.data_dir = os.path.join(self.scripts_path, "json", "gw_joiner")
+            self.data_dir = os.path.join(self.scripts_path, "json", "GIVEAWAY_JOINER")
+            self.legacy_data_dir = os.path.join(self.scripts_path, "json", "gw_joiner")
             self.logs_dir = os.path.join(self.scripts_path, "logs")
             
             self.config_path = os.path.join(self.data_dir, "giveaway_config.json")
@@ -408,7 +412,7 @@ def giveaway_Joiner():
             self.ticket_claims_path = os.path.join(self.data_dir, "giveaway_ticket_claims.json")
             self.pending_joins_path = os.path.join(self.data_dir, "giveaway_pending.json")
 
-            self.flaresolverr_dir = os.path.normpath(os.path.join(self.scripts_path, "json", "gw_joiner", "flaresolverr"))
+            self.flaresolverr_dir = os.path.normpath(os.path.join(self.data_dir, "flaresolverr"))
             self.flaresolverr_exe = os.path.normpath(os.path.join(self.flaresolverr_dir, "flaresolverr.exe"))
 
             self.default_config_gw = {
@@ -528,12 +532,52 @@ def giveaway_Joiner():
                     except Exception as e:
                         print(f"[GW Joiner] Migration failed for {fname}: {e}")
             if migrated:
-                print(f"[GW Joiner] Migrated {len(migrated)} JSON file(s) to json/gw_joiner/: {', '.join(migrated)}")
+                print(f"[GW Joiner] Migrated {len(migrated)} JSON file(s) to json/GIVEAWAY_JOINER/: {', '.join(migrated)}")
+
+        def _migrate_data_dir_gw(self):
+            """V1.0 keeps local data in json/GIVEAWAY_JOINER (was json/gw_joiner)."""
+            import shutil
+            old_dir = self.legacy_data_dir
+            if not os.path.isdir(old_dir):
+                return
+            if not os.path.exists(self.data_dir):
+                try:
+                    os.rename(old_dir, self.data_dir)
+                    print("[GW Joiner] Moved local data from json/gw_joiner to json/GIVEAWAY_JOINER.", type_="SUCCESS")
+                    return
+                except OSError as e:
+                    # Usually FlareSolverr running from inside the folder
+                    print(f"[GW Joiner] Moving json/gw_joiner file by file ({e}).", type_="INFO")
+            os.makedirs(self.data_dir, exist_ok=True)
+            moved = []
+            for name in os.listdir(old_dir):
+                if name == "flaresolverr":
+                    continue  # handled by _migrate_flaresolverr_gw, which stops it first
+                src, dst = os.path.join(old_dir, name), os.path.join(self.data_dir, name)
+                if os.path.exists(dst):
+                    continue
+                try:
+                    shutil.move(src, dst)
+                    moved.append(name)
+                except Exception as e:
+                    print(f"[GW Joiner] Migration failed for {name}: {e}", type_="ERROR")
+            if moved:
+                print(f"[GW Joiner] Moved {len(moved)} item(s) to json/GIVEAWAY_JOINER: {', '.join(moved)}", type_="SUCCESS")
+            try:
+                os.rmdir(old_dir)  # only succeeds once it is empty
+            except OSError:
+                pass
 
         async def _migrate_flaresolverr_gw(self):
-            old_flare = os.path.join(self.scripts_path, "json", "flaresolverr")
             new_flare = self.flaresolverr_dir
-            if not (os.path.exists(old_flare) and not os.path.exists(new_flare)):
+            if os.path.exists(new_flare):
+                return
+            candidates = [
+                os.path.join(self.legacy_data_dir, "flaresolverr"),
+                os.path.join(self.scripts_path, "json", "flaresolverr"),
+            ]
+            old_flare = next((p for p in candidates if os.path.exists(p)), None)
+            if not old_flare:
                 return
             try:
                 result = await asyncio.get_running_loop().run_in_executor(None, lambda: subprocess.run(
@@ -550,6 +594,13 @@ def giveaway_Joiner():
             try:
                 await asyncio.get_running_loop().run_in_executor(None, lambda: shutil.move(old_flare, new_flare))
                 new_exe = os.path.join(new_flare, "flaresolverr.exe")
+                # Point the "start with Windows" shortcut at the new location
+                if os.path.exists(self.get_startup_bat_path()) and os.path.exists(new_exe):
+                    self.create_startup_shortcut(new_exe, new_flare)
+                try:
+                    os.rmdir(self.legacy_data_dir)  # gone once flaresolverr was its last item
+                except OSError:
+                    pass
                 if os.path.exists(new_exe):
                     await asyncio.get_running_loop().run_in_executor(None, lambda: subprocess.Popen(
                         [new_exe], cwd=new_flare, creationflags=subprocess.CREATE_NO_WINDOW
@@ -563,6 +614,7 @@ def giveaway_Joiner():
             self.join_queue = asyncio.Queue()
             self.is_ready = asyncio.Event()
             self.session = aiohttp.ClientSession()
+            await asyncio.get_running_loop().run_in_executor(None, self._migrate_data_dir_gw)
             await asyncio.get_running_loop().run_in_executor(None, lambda: os.makedirs(self.data_dir, exist_ok=True))
             await asyncio.get_running_loop().run_in_executor(None, lambda: os.makedirs(self.logs_dir, exist_ok=True))
             await asyncio.get_running_loop().run_in_executor(None, self._migrate_json_files_gw)
