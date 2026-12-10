@@ -66,14 +66,16 @@ Once per load, the script makes an unauthenticated request to read `SCRIPT_VERSI
 Giveaway Joiner creates these files under Nighty's scripts directory:
 
 ```
-json/gw_joiner/giveaway_config.json        Settings
-json/gw_joiner/giveaway_tokens.json        Extra account tokens
-json/gw_joiner/giveaway_stats.json         Totals and recent activity
-json/gw_joiner/giveaway_history.json       Joined giveaways
-json/gw_joiner/giveaway_fp_patterns.json   False-positive patterns
-json/gw_joiner/flaresolverr/               FlareSolverr, if installed
-logs/giveaway.log                          Debug log
+json/GIVEAWAY_JOINER/giveaway_config.json        Settings
+json/GIVEAWAY_JOINER/giveaway_tokens.json        Extra account tokens
+json/GIVEAWAY_JOINER/giveaway_stats.json         Totals and recent activity
+json/GIVEAWAY_JOINER/giveaway_history.json       Joined giveaways
+json/GIVEAWAY_JOINER/giveaway_fp_patterns.json   False-positive patterns
+json/GIVEAWAY_JOINER/flaresolverr/               FlareSolverr, if installed
+logs/giveaway.log                                Debug log
 ```
+
+An existing `json/gw_joiner` folder from an older version is moved to `json/GIVEAWAY_JOINER` automatically the first time V1.0 loads.
 
 Do not commit or share these files. `giveaway_tokens.json` contains usable Discord account tokens in plain text.
 
