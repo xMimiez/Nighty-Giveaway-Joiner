@@ -15,8 +15,10 @@
 #   repository dialog when a newer version exists. Nothing is downloaded or run.
 # - No emojis anywhere in the UI, logs or commands.
 # - Local data now lives in json/GIVEAWAY_JOINER. An existing json/gw_joiner
-#   folder (settings, tokens, stats, history, FlareSolverr) is moved there
-#   automatically on first load.
+#   folder (settings, tokens, stats, history) is moved there automatically on
+#   first load.
+# - Removed FlareSolverr (auto captcha solving, installer, Windows-startup
+#   shortcut). Captchas are still detected and reported so you can solve them.
 
 # --- 1.4.0 ---
 # - New dashboard: live status, Start/Stop and Scan buttons, stat tiles and a
@@ -89,7 +91,6 @@ def giveaway_Joiner():
     import traceback
     import re
     import discord
-    import zipfile
     import io
     import threading
     import uuid
@@ -118,8 +119,7 @@ def giveaway_Joiner():
         except Exception:
             return None
 
-    import subprocess
-    import webbrowser, shutil
+    import shutil
     global DEFAULT_FP_PATTERNS
     global DEFAULT_BLACKLISTED_BOTS
     global DEFAULT_BLACKLISTED_BOT_NAMES
@@ -412,8 +412,6 @@ def giveaway_Joiner():
             self.ticket_claims_path = os.path.join(self.data_dir, "giveaway_ticket_claims.json")
             self.pending_joins_path = os.path.join(self.data_dir, "giveaway_pending.json")
 
-            self.flaresolverr_dir = os.path.normpath(os.path.join(self.data_dir, "flaresolverr"))
-            self.flaresolverr_exe = os.path.normpath(os.path.join(self.flaresolverr_dir, "flaresolverr.exe"))
 
             self.default_config_gw = {
                 "enabled": False,
@@ -446,10 +444,7 @@ def giveaway_Joiner():
                 "ticket_wait_timeout": 3600,
                 "auto_claim_send_message": False,
                 "auto_claim_message": "Hello, I won the Giveaway",
-                "auto_solve_captchas": False,
                 "enable_alts_for_claiming": False,
-                "flaresolverr_url": "http://localhost:8191",
-                "flaresolverr_installed": False,
                 "force_raw_fetch_bots": ["530082442967646230"],
                 "auto_discover_bots": False,
                 "blacklisted_bot_ids": [],
@@ -546,13 +541,13 @@ def giveaway_Joiner():
                     print("[GW Joiner] Moved local data from json/gw_joiner to json/GIVEAWAY_JOINER.", type_="SUCCESS")
                     return
                 except OSError as e:
-                    # Usually FlareSolverr running from inside the folder
+                    # e.g. a file in the folder is open in another program
                     print(f"[GW Joiner] Moving json/gw_joiner file by file ({e}).", type_="INFO")
             os.makedirs(self.data_dir, exist_ok=True)
             moved = []
             for name in os.listdir(old_dir):
                 if name == "flaresolverr":
-                    continue  # handled by _migrate_flaresolverr_gw, which stops it first
+                    continue  # FlareSolverr is no longer used; leave any old install alone
                 src, dst = os.path.join(old_dir, name), os.path.join(self.data_dir, name)
                 if os.path.exists(dst):
                     continue
@@ -568,46 +563,6 @@ def giveaway_Joiner():
             except OSError:
                 pass
 
-        async def _migrate_flaresolverr_gw(self):
-            new_flare = self.flaresolverr_dir
-            if os.path.exists(new_flare):
-                return
-            candidates = [
-                os.path.join(self.legacy_data_dir, "flaresolverr"),
-                os.path.join(self.scripts_path, "json", "flaresolverr"),
-            ]
-            old_flare = next((p for p in candidates if os.path.exists(p)), None)
-            if not old_flare:
-                return
-            try:
-                result = await asyncio.get_running_loop().run_in_executor(None, lambda: subprocess.run(
-                    ["tasklist", "/FI", "IMAGENAME eq flaresolverr.exe", "/FO", "CSV", "/NH"],
-                    capture_output=True, text=True
-                ))
-                if "flaresolverr.exe" in result.stdout.lower():
-                    await asyncio.get_running_loop().run_in_executor(None, lambda: subprocess.run(
-                        ["taskkill", "/F", "/IM", "flaresolverr.exe"], capture_output=True
-                    ))
-                    await asyncio.sleep(1.5)
-            except Exception as e:
-                print(f"[GW Joiner] Could not stop FlareSolverr: {e}")
-            try:
-                await asyncio.get_running_loop().run_in_executor(None, lambda: shutil.move(old_flare, new_flare))
-                new_exe = os.path.join(new_flare, "flaresolverr.exe")
-                # Point the "start with Windows" shortcut at the new location
-                if os.path.exists(self.get_startup_bat_path()) and os.path.exists(new_exe):
-                    self.create_startup_shortcut(new_exe, new_flare)
-                try:
-                    os.rmdir(self.legacy_data_dir)  # gone once flaresolverr was its last item
-                except OSError:
-                    pass
-                if os.path.exists(new_exe):
-                    await asyncio.get_running_loop().run_in_executor(None, lambda: subprocess.Popen(
-                        [new_exe], cwd=new_flare, creationflags=subprocess.CREATE_NO_WINDOW
-                    ))
-            except Exception as e:
-                print(f"[GW Joiner] Migration failed for flaresolverr/: {e}")
-
         async def async_init_gw(self):
             self.history_lock = asyncio.Lock()
             self.stats_lock = asyncio.Lock()
@@ -618,7 +573,6 @@ def giveaway_Joiner():
             await asyncio.get_running_loop().run_in_executor(None, lambda: os.makedirs(self.data_dir, exist_ok=True))
             await asyncio.get_running_loop().run_in_executor(None, lambda: os.makedirs(self.logs_dir, exist_ok=True))
             await asyncio.get_running_loop().run_in_executor(None, self._migrate_json_files_gw)
-            _create_task(self._migrate_flaresolverr_gw())
             await self.clear_giveaway_log()
             
             await self.load_config_gw()
@@ -1283,11 +1237,6 @@ def giveaway_Joiner():
             if missing_names:
                 config["blacklisted_bot_names"] = list(current_blacklisted_names | default_blacklisted_names)
                 self.log(f"Added {len(missing_names)} hardcoded bot name(s) to blacklist.", "DEBUG")
-                was_modified = True
-
-            if config.get("flaresolverr_installed", False) and not os.path.exists(self.flaresolverr_exe):
-                config["flaresolverr_installed"] = False
-                self.log("FlareSolverr marked as installed but exe not found — resetting install state.", "WARNING")
                 was_modified = True
 
             self.config = config
@@ -2787,99 +2736,19 @@ def giveaway_Joiner():
                         button = ephemeral_msg.components[0].children[0]
                         if hasattr(button, 'url'): captcha_url = button.url
 
-                    gw_boat_id = self.KNOWN_BOT_IDS["GIVEAWAY_BOAT"]
-                    can_auto_solve = (self.config.get("auto_solve_captchas", False) and str(ephemeral_msg.author.id) == gw_boat_id and captcha_url)
-                    
-                    if not can_auto_solve:
-                        desc_parts = [f"A giveaway requires manual verification.", f"**Bot:** {ephemeral_msg.author.name}", f"**Server:** {ephemeral_msg.guild.name if ephemeral_msg.guild else 'DM'}"]
-                        if captcha_url: desc_parts.append(f"\n**[Click Here to Verify]({captcha_url})**")
-                        if self.config.get("auto_solve_captchas", False) and str(ephemeral_msg.author.id) != gw_boat_id:
-                            desc_parts.append(f"\n*(Auto-solve skipped: Not Giveaway Boat)*")
-                        
-                        _create_task(self.send_unified_webhook(
-                            title="Captcha Required!", 
-                            description="\n".join(desc_parts), 
-                            color=0xFFA500, mention_type="captcha", 
-                            footer_text=f"Giveaway Joiner V{__version__} • Captcha", 
-                            message=ephemeral_msg, 
-                            client=client
-                        ))
-                        if hasattr(self.bot, '_giveaway_joiner_tab'):
-                            self.bot._giveaway_joiner_tab.toast(type="INFO", title="Captcha required", description=f"Bot {ephemeral_msg.author.name} requires verification.")
-                        return True
+                    desc_parts = [f"A giveaway requires manual verification.", f"**Bot:** {ephemeral_msg.author.name}", f"**Server:** {ephemeral_msg.guild.name if ephemeral_msg.guild else 'DM'}"]
+                    if captcha_url: desc_parts.append(f"\n**[Click Here to Verify]({captcha_url})**")
 
-                    max_attempts = 3
-                    edit_detected = False
-                    for attempt in range(1, max_attempts + 1):
-                        self.log(f"Captcha Solver: Attempt {attempt}/{max_attempts} for {captcha_url} | Message ID: {ephemeral_msg.id} | Account: {client.user.name}", "INFO")
-                        edit_task = None
-                        solution_success = False
-                        try:
-                            def check_edit_captcha(before, after):
-                                if after.id != ephemeral_msg.id: return False
-                                if (before.embeds and after.embeds and hasattr(before.embeds[0], 'description') and hasattr(after.embeds[0], 'description') and before.embeds[0].description != after.embeds[0].description): return True
-                                if before.content != after.content: return True
-                                if before.components != after.components: return True
-                                return False
-
-                            edit_task = _create_task(client.wait_for("message_edit", check=check_edit_captcha, timeout=70.0))
-                            self.log(f"Attempt {attempt}: Edit listener started.", "DEBUG")
-                            
-                            solution_success = await self.solve_captcha_task(captcha_url, client)
-                            if not solution_success:
-                                continue
-
-                            self.log(f"Attempt {attempt}: Solver succeeded. Checking for edit... | Account: {client.user.name}", "DEBUG")
-                            edited_msg = None
-                            if edit_task.done() and not edit_task.exception():
-                                edited_msg_tuple = edit_task.result()
-                                edited_msg = edited_msg_tuple[1]
-                                self.log(f"Attempt {attempt}: Edit detected. | Account: {client.user.name}", "DEBUG")
-                            elif not edit_task.done():
-                                self.log(f"Attempt {attempt}: Solver finished. Waiting 5s for edit... | Account: {client.user.name}", "DEBUG")
-                                edited_msg_tuple = await asyncio.wait_for(edit_task, timeout=5.0)
-                                edited_msg = edited_msg_tuple[1]
-                                self.log(f"Attempt {attempt}: Edit detected. | Account: {client.user.name}", "DEBUG")
-                            
-                            if edited_msg:
-                                edit_detected = True
-                                _create_task(self.send_unified_webhook(
-                                    title=f"Captcha Solved │ Attempt {attempt}", 
-                                    description=(
-                                        f"**Bot:** {ephemeral_msg.author.name}\n"
-                                        f"**Server:** {ephemeral_msg.guild.name if ephemeral_msg.guild else 'DM'}\n"
-                                        f"**URL:** {captcha_url}"
-                                        ), 
-                                        color=0x00FF00, 
-                                        mention_type="none", 
-                                        footer_text=f"Giveaway Joiner V{__version__} • Captcha Solver",
-                                        message=ephemeral_msg, 
-                                        client=client
-                                ))
-                                if hasattr(self.bot, '_giveaway_joiner_tab'):
-                                    self.bot._giveaway_joiner_tab.toast(type="SUCCESS", title="Captcha solved", description=f"Bot {ephemeral_msg.author.name} verified.")
-                                break
-                        except (asyncio.TimeoutError, asyncio.CancelledError):
-                            self.log(f"Attempt {attempt}: Solver succeeded, but edit listener timed out. | Message ID: {message.id} | Account: {client.user.name}", "WARNING")
-                        except Exception as e:
-                            self.log(f"Attempt {attempt}: Unhandled error: {e} | Message ID: {message.id} | Account: {client.user.name}", "ERROR")
-                            traceback.print_exc()
-                        finally:
-                            if edit_task and not edit_task.done(): edit_task.cancel()
-                        if attempt < max_attempts: await asyncio.sleep(2.0)
-                    
-                    if not edit_detected:
-                        self.log(f"Captcha Solver: Failed to verify edit after {max_attempts} attempts. | Message ID: {message.id} | Account: {client.user.name}", "ERROR")
-                        desc_parts = [f"A giveaway requires manual verification.", f"**Bot:** {ephemeral_msg.author.name}", f"**Server:** {ephemeral_msg.guild.name if ephemeral_msg.guild else 'DM'}", f"\n**[Click Here to Verify]({captcha_url})**", f"\n*(Auto-solve failed {max_attempts} times.)*"]
-                        _create_task(self.send_unified_webhook(
-                            title="Captcha Verification Failed!", 
-                            description="\n".join(desc_parts), 
-                            color=0xFF0000, mention_type="captcha", 
-                            footer_text=f"Giveaway Joiner V{__version__} • Captcha Failure", 
-                            message=ephemeral_msg, 
-                            client=client
-                        ))
-                    
+                    _create_task(self.send_unified_webhook(
+                        title="Captcha Required!",
+                        description="\n".join(desc_parts),
+                        color=0xFFA500, mention_type="captcha",
+                        footer_text=f"Giveaway Joiner V{__version__} • Captcha",
+                        message=ephemeral_msg,
+                        client=client
+                    ))
+                    if hasattr(self.bot, '_giveaway_joiner_tab'):
+                        self.bot._giveaway_joiner_tab.toast(type="INFO", title="Captcha required", description=f"Bot {ephemeral_msg.author.name} requires verification.")
                     return True
 
                 elif self.is_requirement_denial(ephemeral_msg):
@@ -2925,38 +2794,6 @@ def giveaway_Joiner():
                 return False
             except Exception as e:
                 self.log(f"Error in wait_for_captcha_task: {e} | Message ID: {message.id} | Account: {client.user.name}", "ERROR")
-                traceback.print_exc()
-                return False
-
-        async def solve_captcha_task(self, captcha_url, client):
-            self.log(f"Captcha Solver: Starting task (FlareSolverr) for {captcha_url} | Account: {client.user.name}", "INFO")
-            flaresolverr_url = self.config.get("flaresolverr_url", "").strip()
-            if not flaresolverr_url:
-                self.log("Captcha Solver (Error): FlareSolverr URL not configured.", "ERROR")
-                return False
-
-            flaresolverr_api_url = f"{flaresolverr_url.rstrip('/')}/v1"
-            payload = {"cmd": "request.get", "url": captcha_url, "maxTimeout": 60000}
-            try:
-                async with self.session.post(flaresolverr_api_url, json=payload, timeout=70) as response:
-                    if response.status != 200:
-                        self.log(f"Captcha Solver (Error): FlareSolverr status code: {response.status} | Account: {client.user.name}", "ERROR")
-                        return False
-                    data = await response.json()
-                    if data.get("status") == "ok":
-                        self.log(f"Captcha Solver (Success): FlareSolverr solved. | Account: {client.user.name}", "SUCCESS")
-                        return True
-                    else:
-                        self.log(f"Captcha Solver (Error): FlareSolverr failed. Message: {data.get('message', 'N/A')} | Account: {client.user.name}", "ERROR")
-                        return False
-            except asyncio.TimeoutError:
-                self.log(f"Captcha Solver (Error): Timeout waiting for FlareSolverr. | Account: {client.user.name}", "ERROR")
-                return False
-            except aiohttp.ClientConnectorError:
-                self.log(f"Captcha Solver (Error): Failed to connect to FlareSolverr at {flaresolverr_api_url} | Account: {client.user.name}", "ERROR")
-                return False
-            except Exception as e:
-                self.log(f"Captcha Solver (Exception): {e} | Account: {client.user.name}", "ERROR")
                 traceback.print_exc()
                 return False
 
@@ -3654,7 +3491,7 @@ def giveaway_Joiner():
                 else:
                     detail_lines.append(f"**{name}** · {value}")
 
-            footer_bits = [f"Giveaway Joiner V{__version__}", f"by {__author__}", f"<t:{int(time.time())}:R>"]
+            footer_bits = [f"Giveaway Joiner V{__version__}", f"<t:{int(time.time())}:R>"]
             footer_text = "-# " + " · ".join(footer_bits)
             if hint:
                 m = re.search(r"gw add (\d+)", hint)
@@ -3784,259 +3621,6 @@ def giveaway_Joiner():
             if not content_text: return None
             match = re.search(r"<#(\d+)>", content_text)
             return match.group(1) if match else None
-
-        # --- FLARESOLVERR ---
-        async def thread_gw(self, func, *args, **kwargs):
-            loop = asyncio.get_running_loop()
-            return await loop.run_in_executor(None, lambda: func(*args, **kwargs))
-
-        def extract_flaresolverr(self, zip_path, path):
-            try:
-                os.makedirs(path, exist_ok=True)
-                with zipfile.ZipFile(zip_path, 'r') as z:
-                    file_list = z.namelist()
-                    if not file_list: return False, "Zip file is empty."
-                    prefix = ""
-                    prefix_len = 0
-                    parts = file_list[0].split('/')
-                    if len(parts) > 1 and all(f.startswith(parts[0] + '/') for f in file_list if not f.endswith('/')):
-                        prefix = parts[0] + '/'
-                        prefix_len = len(prefix)
-                    for member_name in file_list:
-                        if member_name.endswith('/'): continue
-                        final_name = member_name[prefix_len:]
-                        final_path = os.path.join(path, final_name)
-                        final_dir = os.path.dirname(final_path)
-                        if final_dir: os.makedirs(final_dir, exist_ok=True)
-                        with z.open(member_name) as source, open(final_path, "wb") as target:
-                            target.write(source.read())
-                if os.path.exists(os.path.join(path, "flaresolverr.exe")):
-                    return True, None
-                else:
-                    return False, "flaresolverr.exe not found after extraction."
-            except Exception as e:
-                self.log(f"Extraction error: {e}", "ERROR")
-                return False, str(e)
-
-        def create_startup_shortcut(self, target_exe_path, target_dir_path):
-            try:
-                target_exe_path = os.path.normpath(target_exe_path)
-                target_dir_path = os.path.normpath(target_dir_path)
-                startup_dir = os.path.join(os.environ['APPDATA'], 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
-                if not os.path.exists(startup_dir): os.makedirs(startup_dir)
-                bat_path = os.path.join(startup_dir, "start_flaresolverr.bat")
-                bat_content = f'@echo off\nstart "FlareSolverr" /D "{target_dir_path}" "{target_exe_path}"\n'
-                with open(bat_path, "w", encoding="utf-8") as f: f.write(bat_content)
-                return True, None
-            except Exception as e:
-                self.log(f"Error creating startup shortcut: {e}", "ERROR")
-                return False, str(e)
-
-        def get_startup_bat_path(self):
-            return os.path.join(os.environ['APPDATA'], 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', "start_flaresolverr.bat")
-
-        def toggle_startup_shortcut(self, enable):
-            try:
-                bat_path = self.get_startup_bat_path()
-                
-                if enable:
-                    target_exe = self.flaresolverr_exe
-                    target_dir = self.flaresolverr_dir
-                    if not os.path.exists(target_exe):
-                        return False, "FlareSolverr executable not found."
-                        
-                    bat_content = f'@echo off\nstart "FlareSolverr" /D "{target_dir}" "{target_exe}"\n'
-                    with open(bat_path, "w", encoding="utf-8") as f:
-                        f.write(bat_content)
-                    return True, "Added to Windows Startup."
-                else:
-                    if os.path.exists(bat_path):
-                        os.remove(bat_path)
-                        return True, "Removed from Windows Startup."
-                    else:
-                        return True, "Shortcut was already removed."
-            except Exception as e:
-                return False, str(e)
-
-        def save_file_sync(self, file_path, data):
-            try:
-                with open(file_path, "wb") as f:
-                    f.write(data)
-                return True, None
-            except Exception as e:
-                return False, str(e)
-
-        async def download_flaresolverr(self, tab, status_text, download_button, open_folder_button):
-            download_button.loading = True
-            download_button.disabled = True
-            status_text.content = "Status: Searching for latest version..."
-            FLARESOLVERR_ASSET_NAME = "flaresolverr_windows_x64.zip"
-            FLARESOLVER_GITHUB_LINK = "https://api.github.com/repos/FlareSolverr/FlareSolverr/releases/latest"
-            
-            temp_zip_path = os.path.join(self.data_dir, "flaresolverr_temp.zip")
-
-            try:
-                async with self.session.get(FLARESOLVER_GITHUB_LINK) as response:
-                    if response.status != 200: raise Exception(f"GitHub API returned {response.status}")
-                    data = await response.json()
-                    download_url = None
-                    for asset in data.get("assets", []):
-                        if asset.get("name") == FLARESOLVERR_ASSET_NAME:
-                            download_url = asset.get("browser_download_url")
-                            break
-                    if not download_url: raise Exception(f"File '{FLARESOLVERR_ASSET_NAME}' not found.")
-                    
-                    status_text.content = "Status: Downloading..."
-                    self.log(f"Downloading FlareSolverr from: {download_url}", "INFO")
-
-                    file_content = None
-                    async with self.session.get(download_url) as response:
-                        if response.status != 200: raise Exception(f"Failed to download, status {response.status}")
-                        file_content = await response.read()
-
-                    status_text.content = "Status: Writing to disk..."
-                    write_success, write_error = await self.thread_gw(self.save_file_sync, temp_zip_path, file_content)
-                    
-                    if not write_success:
-                        raise Exception(f"Disk write failed: {write_error}")
-                    
-                    del file_content
-
-                status_text.content = "Status: Extracting..."
-                success, error = await self.thread_gw(self.extract_flaresolverr, temp_zip_path, self.flaresolverr_dir)
-                
-                if os.path.exists(temp_zip_path):
-                    try:
-                        os.remove(temp_zip_path)
-                    except:
-                        pass
-
-                if not success: raise Exception(f"Extraction failed: {error}")
-                
-                status_text.content = "Status: Installed"
-                self.log("FlareSolverr extracted successfully.", "SUCCESS")
-                tab.toast(type="SUCCESS", title="FlareSolverr", description="Successfully installed.")
-                status_text.content = "Status: Adding to Windows Startup..."
-                
-                success_startup, error_startup = await self.thread_gw(self.create_startup_shortcut, self.flaresolverr_exe, self.flaresolverr_dir)
-                
-                if success_startup:
-                    self.log("Successfully added FlareSolverr to Windows Startup.", "SUCCESS")
-                    tab.toast(type="SUCCESS", title="Windows Startup", description="FlareSolverr added to Windows Startup.")
-                else:
-                    self.log(f"Failed to add to startup: {error_startup}", "ERROR")
-                    tab.toast(type="ERROR", title="Startup Error", description=f"Could not be added: {error_startup}")
-                
-                status_text.content = "Status: Starting FlareSolverr..."
-                def launch_flaresolverr():
-                    subprocess.Popen([self.flaresolverr_exe], cwd=self.flaresolverr_dir, creationflags=subprocess.CREATE_NO_WINDOW)
-                try:
-                    await self.thread_gw(launch_flaresolverr)
-                    self.log("FlareSolverr process launched.", "SUCCESS")
-                    tab.toast(type="SUCCESS", title="FlareSolverr", description="FlareSolverr is now running.")
-                except Exception as launch_err:
-                    self.log(f"Could not launch FlareSolverr automatically: {launch_err}", "WARNING")
-                    tab.toast(type="INFO", title="FlareSolverr", description=f"Installed but could not auto-launch: {launch_err}")
-
-                status_text.content = "Status: Installed (Starts with Windows)"
-                self.config["flaresolverr_installed"] = True
-                await self.save_config_gw()
-                download_button.visible = False
-                open_folder_button.visible = True
-                if "flaresolverr_startup_toggle" in self.ui:
-                    self.ui["flaresolverr_startup_toggle"].visible = True
-                    self.ui["flaresolverr_startup_toggle"].checked = True
-            except Exception as e:
-                self.log(f"Failed to download/install FlareSolverr: {e}", "ERROR")
-                status_text.content = f"Status: Installation Error — {e}"
-                tab.toast(type="ERROR", title="Installation Error", description=str(e))
-                
-                if os.path.exists(temp_zip_path):
-                    try: os.remove(temp_zip_path)
-                    except: pass
-                    
-                download_button.loading = False
-                download_button.disabled = False
-                if "flaresolverr_manual_button" in self.ui:
-                    self.ui["flaresolverr_manual_button"].visible = True
-                    self.ui["flaresolverr_manual_instructions"].visible = True
-
-        async def manual_install_flaresolverr(self, tab, status_text, download_button, manual_button, open_folder_button):
-            FLARESOLVERR_ASSET_NAME = "flaresolverr_windows_x64.zip"
-            FLARESOLVERR_RELEASES_URL = "https://github.com/FlareSolverr/FlareSolverr/releases/latest"
-            downloads_dir = os.path.join(os.path.expanduser("~"), "Downloads")
-            zip_path = os.path.join(downloads_dir, FLARESOLVERR_ASSET_NAME)
-            temp_zip = os.path.join(self.data_dir, "flaresolverr_temp.zip")
-
-            webbrowser.open(FLARESOLVERR_RELEASES_URL)
-            manual_button.disabled = True
-            manual_button.loading = True
-            status_text.content = f"Status: Waiting — download '{FLARESOLVERR_ASSET_NAME}' and place it in your Downloads folder."
-            tab.toast(type="INFO", title="Manual Install", description=f"Place {FLARESOLVERR_ASSET_NAME} in Downloads when done.")
-
-            max_wait, interval, elapsed = 600, 3, 0
-            while elapsed < max_wait:
-                if os.path.exists(zip_path):
-                    break
-                await asyncio.sleep(interval)
-                elapsed += interval
-                mins, secs = divmod(max_wait - elapsed, 60)
-                status_text.content = f"Status: Waiting for zip in Downloads... ({mins}m {secs}s left)"
-            else:
-                status_text.content = "Status: Timed out — no zip found in Downloads."
-                tab.toast(type="ERROR", title="Manual Install", description="No zip found in Downloads within 10 minutes.")
-                manual_button.disabled = False
-                manual_button.loading = False
-                return
-
-            try:
-                status_text.content = "Status: Copying zip..."
-                await self.thread_gw(shutil.copy2, zip_path, temp_zip)
-
-                status_text.content = "Status: Extracting..."
-                success, error = await self.thread_gw(self.extract_flaresolverr, temp_zip, self.flaresolverr_dir)
-
-                if os.path.exists(temp_zip):
-                    try: os.remove(temp_zip)
-                    except: pass
-
-                if not success:
-                    raise Exception(f"Extraction failed: {error}")
-
-                status_text.content = "Status: Starting FlareSolverr..."
-                def _launch():
-                    subprocess.Popen([self.flaresolverr_exe], cwd=self.flaresolverr_dir, creationflags=subprocess.CREATE_NO_WINDOW)
-                try:
-                    await self.thread_gw(_launch)
-                    self.log("FlareSolverr process launched.", "SUCCESS")
-                    tab.toast(type="SUCCESS", title="FlareSolverr", description="FlareSolverr is now running.")
-                except Exception as le:
-                    self.log(f"Could not launch FlareSolverr automatically: {le}", "WARNING")
-
-                success_startup, error_startup = await self.thread_gw(self.create_startup_shortcut, self.flaresolverr_exe, self.flaresolverr_dir)
-                if success_startup:
-                    tab.toast(type="SUCCESS", title="Windows Startup", description="FlareSolverr added to Windows Startup.")
-                else:
-                    self.log(f"Failed to add to startup: {error_startup}", "ERROR")
-
-                status_text.content = "Status: Installed (Starts with Windows)"
-                self.config["flaresolverr_installed"] = True
-                await self.save_config_gw()
-                download_button.visible = False
-                manual_button.visible = False
-                if "flaresolverr_manual_instructions" in self.ui:
-                    self.ui["flaresolverr_manual_instructions"].visible = False
-                open_folder_button.visible = True
-                if "flaresolverr_startup_toggle" in self.ui:
-                    self.ui["flaresolverr_startup_toggle"].visible = True
-                    self.ui["flaresolverr_startup_toggle"].checked = True
-
-            except Exception as e:
-                self.log(f"Manual install failed: {e}", "ERROR")
-                status_text.content = f"Status: Manual install failed — {e}"
-                tab.toast(type="ERROR", title="Manual Install Failed", description=str(e))
-                manual_button.disabled = False
-                manual_button.loading = False
 
         async def smart_message_fetch(self, message, client):
             bot_id = str(message.author.id)
@@ -5272,21 +4856,10 @@ def giveaway_Joiner():
                     setters("humanization_timeout_minutes", str(self.config.get("humanization_timeout_minutes", 10)))
                     setters("auto_claim_message", self.config.get("auto_claim_message", ""))
                     setters("ticket_wait_timeout", str(self.config.get("ticket_wait_timeout", 3600)))
-                    setters("flaresolverr_url", self.config.get("flaresolverr_url", "http://localhost:8191"))
 
                 refresh_visibility = self.ui.get("_refresh_visibility")
                 if refresh_visibility:
                     refresh_visibility()
-
-                flaresolverr_installed = self.config.get("flaresolverr_installed", False) and os.path.exists(self.flaresolverr_exe)
-                if not flaresolverr_installed and self.config.get("flaresolverr_installed", False):
-                    self.config["flaresolverr_installed"] = False
-                if "flaresolverr_status_text" in self.ui:
-                    self.ui["flaresolverr_status_text"].content = "Status: Installed" + (" (starts with Windows)" if os.path.exists(self.get_startup_bat_path()) else "") if flaresolverr_installed else "Status: Not installed"
-                    self.ui["flaresolverr_download_button"].visible = not flaresolverr_installed
-                    self.ui["flaresolverr_open_folder_button"].visible = flaresolverr_installed
-                    self.ui["flaresolverr_startup_toggle"].visible = flaresolverr_installed
-                    self.ui["flaresolverr_startup_toggle"].checked = os.path.exists(self.get_startup_bat_path())
 
                 _create_task(self.update_server_list_from_all_clients())
                 refresh_channels = self.ui.get("_refresh_channels")
@@ -6034,7 +5607,6 @@ def giveaway_Joiner():
                 ui["input:humanization_timeout_minutes"].visible = bool(cfg.get("advanced_humanization", False))
                 ui["claim_group"].visible = bool(cfg.get("prize_claim_enabled", True))
                 ui["input:auto_claim_message"].visible = bool(cfg.get("auto_claim_send_message", False))
-                ui["input:flaresolverr_url"].visible = bool(cfg.get("auto_solve_captchas", False))
             except Exception:
                 pass
 
@@ -6165,76 +5737,6 @@ def giveaway_Joiner():
             tab.toast("Saved", "Claim settings updated.", "SUCCESS")
 
         save_claim_button.onClick = handle_save_claim
-
-        # ---------- Captcha / FlareSolverr ----------
-        captcha_card = new_card("Captcha solving", "Uses FlareSolverr to pass Giveaway Boat captchas automatically.")
-        toggle(captcha_card, "auto_solve_captchas", "Solve captchas automatically", False, on_change=lambda c: refresh_visibility())
-        text_input(captcha_card, "flaresolverr_url", "FlareSolverr URL", "http://localhost:8191")
-        ui["flaresolverr_status_text"] = note(captcha_card, "Status: Not installed")
-        flare_buttons = button_row(captcha_card)
-        ui["flaresolverr_download_button"] = flare_buttons.create_ui_element(UI.Button, label="Install FlareSolverr", color="primary", variant="solid", full_width=True)
-        ui["flaresolverr_open_folder_button"] = flare_buttons.create_ui_element(UI.Button, label="Open folder", color="default", variant="flat", full_width=True, visible=False)
-        save_flare_button = flare_buttons.create_ui_element(UI.Button, label="Save URL", color="default", variant="flat", full_width=True)
-        ui["flaresolverr_manual_button"] = captcha_card.create_ui_element(UI.Button, label="Install manually", color="default", variant="flat", full_width=True, visible=False)
-        ui["flaresolverr_manual_instructions"] = note(
-            captcha_card,
-            "Automatic install failed. Press \"Install manually\": your browser opens the FlareSolverr releases page. "
-            "Download flaresolverr_windows_x64.zip into your Downloads folder and the script installs it for you.",
-            visible=False,
-        )
-        ui["flaresolverr_startup_toggle"] = captcha_card.create_ui_element(UI.Toggle, label="Start FlareSolverr with Windows", checked=False, visible=False)
-
-        async def handle_save_flare():
-            m = get_manager()
-            if not m:
-                return
-            url = input_value("flaresolverr_url") or "http://localhost:8191"
-            if not re.match(r"^https?://[^\s/]+", url):
-                mark_invalid("flaresolverr_url", "Use a URL like http://localhost:8191")
-                return
-            m.config["flaresolverr_url"] = url.rstrip("/")
-            await m.save_config_gw()
-            tab.toast("Saved", "FlareSolverr URL updated.", "SUCCESS")
-
-        def open_flaresolverr_folder(*args):
-            m = get_manager()
-            if m and os.path.exists(m.flaresolverr_dir):
-                os.startfile(m.flaresolverr_dir)
-            else:
-                tab.toast("Not found", "FlareSolverr isn't installed yet.", "ERROR")
-
-        async def on_startup_toggle_change(checked):
-            m = get_manager()
-            if not m:
-                return
-            success, msg = await m.thread_gw(m.toggle_startup_shortcut, checked)
-            if success:
-                tab.toast("Startup", msg, "SUCCESS")
-                ui["flaresolverr_status_text"].content = "Status: Installed" + (" (starts with Windows)" if checked else "")
-            else:
-                tab.toast("Error", msg, "ERROR")
-                ui["flaresolverr_startup_toggle"].checked = not checked
-
-        def handle_download_flaresolverr(*args):
-            m = get_manager()
-            if not m:
-                return
-            ui["flaresolverr_manual_button"].visible = False
-            ui["flaresolverr_manual_instructions"].visible = False
-            tab.toast("Installing FlareSolverr", "Downloading. This can take a minute.", "INFO")
-            gw_run_threadsafe(m.download_flaresolverr(tab, ui["flaresolverr_status_text"], ui["flaresolverr_download_button"], ui["flaresolverr_open_folder_button"]))
-
-        def handle_manual_install_flaresolverr(*args):
-            m = get_manager()
-            if not m:
-                return
-            gw_run_threadsafe(m.manual_install_flaresolverr(tab, ui["flaresolverr_status_text"], ui["flaresolverr_download_button"], ui["flaresolverr_manual_button"], ui["flaresolverr_open_folder_button"]))
-
-        save_flare_button.onClick = handle_save_flare
-        ui["flaresolverr_open_folder_button"].onClick = open_flaresolverr_folder
-        ui["flaresolverr_startup_toggle"].onChange = on_startup_toggle_change
-        ui["flaresolverr_download_button"].onClick = handle_download_flaresolverr
-        ui["flaresolverr_manual_button"].onClick = handle_manual_install_flaresolverr
 
         # ---------- Exclusions ----------
         excl_card = new_card("Exclusions", "Giveaways in these servers and channels are ignored.")
@@ -6501,7 +6003,7 @@ def giveaway_Joiner():
                 "• **Win Detection** - Notifies you when you win a giveaway\n"
                 "• **Smart Delays** - Humanized join delays to avoid detection\n"
                 "• **Auto-Scan** - Scan servers for active giveaways on startup\n"
-                "• **Captcha Solver** - FlareSolverr integration for auto-captcha solving\n"
+                "• **Captcha Alerts** - Get notified when a giveaway needs captcha verification\n"
                 "• **False Positive Filter** - Ignore non-giveaway messages\n"
                 "• **Webhook Notifications** - Get notified on Webhook\n"
                 "• **Prize Claim** - Auto-claim prizes when you win\n"
@@ -6848,7 +6350,7 @@ def giveaway_Joiner():
             inner += [{"type": 14, "divider": True, "spacing": 1}, {"type": 10, "content": extra_text}]
         inner += [
             {"type": 14, "divider": True, "spacing": 2},
-            {"type": 10, "content": f"-# Giveaway Joiner V{__version__} · by {__author__} · original embed below"},
+            {"type": 10, "content": f"-# Giveaway Joiner V{__version__} · original embed below"},
             {"type": 1, "components": [{"type": 2, "style": 5, "label": "Jump to message", "url": jump_url}]},
         ]
         info_payload = {
