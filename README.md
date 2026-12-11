@@ -4,7 +4,7 @@
 
 Detects giveaways across your Discord servers and joins them from every account you add, with a live dashboard in Nighty.
 
-[![script version](https://img.shields.io/badge/script%20version-1.0-5865F2?style=flat-square)](./giveaway_joiner.py)
+[![script version](https://img.shields.io/badge/script%20version-1.0.1-5865F2?style=flat-square)](./giveaway_joiner.py)
 [![NightyScript](https://img.shields.io/badge/NightyScript-5.1-111827?style=flat-square)](https://github.com/aboveproof/nighty-docs)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?style=flat-square&logo=python&logoColor=white)](https://github.com/aboveproof/nighty-docs/blob/main/docs/python-runtime.md)
 [![License](https://img.shields.io/badge/license-MIT-227c57?style=flat-square)](./LICENSE)
@@ -31,6 +31,7 @@ A message is only treated as a giveaway when it has a real way to join (a join b
 | Missed giveaways | Scan your servers for giveaways that are still running, on demand or at startup. Incomplete scans resume. |
 | Win detection | Needs an actual mention of your account next to a win phrase. The prize is taken from the joined giveaway. |
 | Prize claiming | After a win, watches for ticket or DM instructions and can open the ticket, send a message or DM the host. |
+| Entry checks | An entry only counts as joined if the bot doesn't reject it within 8 seconds: a private reply, a public reply that pings you, a DM, or removing your reaction all log Entry Denied instead. |
 | Captchas | When a giveaway asks for captcha verification, you get a webhook alert with the verify link (and an optional ping) so you can solve it yourself. |
 | Exclusions | Ignore chosen servers and channels. |
 | Webhook logs | Joins, wins, captchas and problems are sent to a channel as Discord Components V2 cards. |
