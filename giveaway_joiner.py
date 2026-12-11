@@ -1,5 +1,16 @@
-# Giveaway Joiner V1.0 - Universal Giveaway Detection and Auto-Join System
+# Giveaway Joiner V1.0.1 - Universal Giveaway Detection and Auto-Join System
 # by Mime | N0_.q3
+
+# --- V1.0.1 ---
+# - Fixed: "Joined Giveaway" was logged for entries the giveaway bot rejected
+#   for requirements. After every click or reaction the joiner now watches for
+#   8 seconds for a private (ephemeral) reply, a public reply that pings the
+#   account, a DM from the bot, or the bot removing the reaction. Any of these
+#   logs "Entry Denied (Requirements)" with the source instead of "Joined", and
+#   the giveaway is not re-entered. Reaction entries are re-checked at the end
+#   of the window in case the removal event was not delivered.
+# - More requirement phrases recognised ("you need", "not eligible",
+#   "do not meet", "cannot enter", ...).
 
 # --- V1.0 (redesign) ---
 # - New CUI interface: hero header with live status pill, stat tile grid,
@@ -124,7 +135,7 @@ def giveaway_Joiner():
     global DEFAULT_BLACKLISTED_BOTS
     global DEFAULT_BLACKLISTED_BOT_NAMES
 
-    SCRIPT_VERSION = "1.0"
+    SCRIPT_VERSION = "1.0.1"
     __version__ = SCRIPT_VERSION
     __author__ = "Mime | N0_.q3"
     PROJECT_URL = "https://github.com/xmimiez/Nighty-Giveaway-Joiner"
@@ -2001,7 +2012,9 @@ def giveaway_Joiner():
             return self.sanitize_text(detected_prize)
 
         # --- CONSTANTS AND INDICATORS ---
-        DENIAL_KEYWORDS = ["entry denied", "access denied", "requirements", "missing role", "not enough messages", "required to send", "must be in server", "account age", "dénié", "requisitos", "faltan mensajes", "no cumples", "debe tener", "debes tener", "rol necesario", "needed", "must have", "role required"]
+        DENIAL_KEYWORDS = ["entry denied", "access denied", "requirements", "missing role", "not enough messages", "required to send", "must be in server", "account age", "dénié", "requisitos", "faltan mensajes", "no cumples", "debe tener", "debes tener", "rol necesario", "needed", "must have", "role required",
+                            "required role", "you need", "not eligible", "ineligible", "don't meet", "do not meet", "does not meet",
+                            "cannot enter", "can't enter", "cannot join", "can't join", "unable to enter", "not allowed to enter", "entry removed", "entry has been removed"]
         CAPTCHA_KEYWORDS = ["verify", "verification", "captcha", "not a bot", "verificar"]
 
         # Detection signals. Everything is word-bounded so "gift" no longer
@@ -2709,93 +2722,233 @@ def giveaway_Joiner():
                 self.log(f"Giveaway Button Click Error - {str(e)} | Message ID: {message.id} | Account: {client.user.name}", "ERROR")
                 return False
 
-        # --- CAPTCHA TASK ---
-        async def wait_for_captcha_task(self, message, client):
-            def check_for_ephemeral(msg):
-                try:
-                    if msg.channel.id != message.channel.id: return False
-                    if msg.author.id != message.author.id: return False
-                    if not (hasattr(msg, 'flags') and msg.flags is not None): return False
-                    flags_value = msg.flags.value if hasattr(msg.flags, 'value') else msg.flags
-                    if not (flags_value & 64): return False
-                    return True
-                except Exception: return False
-            
+        # --- ENTRY VERIFICATION ---
+        # After a click or reaction, giveaway bots reject entries in several ways:
+        # a private (ephemeral) reply, a public reply that pings the user, a DM,
+        # or by silently removing the user's reaction. Nothing counts as joined
+        # until this window passes without any of those.
+        ENTRY_VERIFY_SECONDS = 8.0
+        ENTRY_SOURCE_LABELS = {
+            "ephemeral": "Private bot reply",
+            "public": "Public bot reply",
+            "dm": "DM from bot",
+            "reaction": "Reaction removed by bot",
+        }
+
+        @staticmethod
+        def _msg_flag_value(msg):
+            flags = getattr(msg, "flags", None)
+            if flags is None:
+                return 0
             try:
-                # Use the specific client to wait for the message
-                ephemeral_msg = await client.wait_for("message", check=check_for_ephemeral, timeout=5.0)                
-                self.log(f"Ephemeral message {ephemeral_msg.id} caught. Waiting 2.0s for embeds... | Message ID: {message.id} | Account: {client.user.name}", "DEBUG")
-                await asyncio.sleep(2.0)
-                
-                if self.is_captcha_message(ephemeral_msg):
-                    self.log(f"Captcha message detected! Message ID: {ephemeral_msg.id} | Account: {client.user.name}", "INFO")
-                    await self.update_stats("captcha", str(ephemeral_msg.author.id))
-                    
-                    captcha_url = None
-                    if ephemeral_msg.components and hasattr(ephemeral_msg.components[0], 'children'):
-                        button = ephemeral_msg.components[0].children[0]
-                        if hasattr(button, 'url'): captcha_url = button.url
+                return int(flags.value if hasattr(flags, "value") else flags)
+            except Exception:
+                return 0
 
-                    desc_parts = [f"A giveaway requires manual verification.", f"**Bot:** {ephemeral_msg.author.name}", f"**Server:** {ephemeral_msg.guild.name if ephemeral_msg.guild else 'DM'}"]
-                    if captcha_url: desc_parts.append(f"\n**[Click Here to Verify]({captcha_url})**")
+        def _entry_reply_source(self, msg, message, client):
+            """Which kind of bot response this is for our entry, or None if unrelated."""
+            try:
+                if msg.id == message.id or msg.author.id != message.author.id:
+                    return None
+                if msg.guild is None:
+                    return "dm"
+                if msg.channel.id != message.channel.id:
+                    return None
+                if self._msg_flag_value(msg) & 64:
+                    return "ephemeral"
+                me_id = client.user.id
+                if any(getattr(u, "id", None) == me_id for u in (msg.mentions or [])):
+                    return "public"
+                if str(me_id) in (msg.content or ""):
+                    return "public"
+                for attr in ("interaction_metadata", "interaction"):
+                    user = getattr(getattr(msg, attr, None), "user", None)
+                    if user is not None and getattr(user, "id", None) == me_id:
+                        return "public"
+                return None
+            except Exception:
+                return None
 
-                    _create_task(self.send_unified_webhook(
-                        title="Captcha Required!",
-                        description="\n".join(desc_parts),
-                        color=0xFFA500, mention_type="captcha",
-                        footer_text=f"Giveaway Joiner V{__version__} • Captcha",
-                        message=ephemeral_msg,
-                        client=client
-                    ))
-                    if hasattr(self.bot, '_giveaway_joiner_tab'):
-                        self.bot._giveaway_joiner_tab.toast(type="INFO", title="Captcha required", description=f"Bot {ephemeral_msg.author.name} requires verification.")
-                    return True
+        def classify_entry_reply(self, msg):
+            if self.is_captcha_message(msg):
+                return "captcha"
+            if self.is_requirement_denial(msg):
+                return "denied"
+            return None
 
-                elif self.is_requirement_denial(ephemeral_msg):
-                    self.log(f"Entry Denied by Requirements detected! Account: {client.user.name}", "WARNING")
-                    await self.update_stats("filtered", str(ephemeral_msg.author.id))
-                    
-                    reason = "Requirements not met."
-                    if ephemeral_msg.embeds:
-                        embed = ephemeral_msg.embeds[0]
-                        reason = embed.description or reason
-                        
-                        # Capture fields if they exist
-                        if embed.fields:
-                            field_info = "\n".join([f"**{self._safe_field_name(f)}:** {self._safe_field_val(f)}" for f in embed.fields])
-                            if field_info:
-                                reason += "\n" + field_info
+        async def watch_entry_outcome(self, message, client, method="button", timeout=None):
+            """Returns (verdict, reply_message, source). verdict is None when the entry stands."""
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + (timeout or self.ENTRY_VERIFY_SECONDS)
+            pending = {}
 
-                        reason = reason.replace("**", "")
-                        
-                        if len(reason) > 400:
-                            reason = reason[:397] + "..."
-
-                    _create_task(self.send_unified_webhook(
-                        title="Entry Denied (Requirements)",
-                        description=f"**Bot:** {ephemeral_msg.author.name}\n**Reason:** {reason}\n**Message ID:** ```{message.id}```",
-                        color=0xFF0000,
-                        mention_type="requirements",
-                        message=ephemeral_msg,
-                        client=client
-                    ))
-                    return True
-
+            def arm(kind):
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return
+                if kind == "message":
+                    coro = client.wait_for("message", timeout=remaining,
+                                           check=lambda m: self._entry_reply_source(m, message, client) is not None)
+                elif kind == "edit":
+                    coro = client.wait_for("message_edit", timeout=remaining,
+                                           check=lambda b, a: self._entry_reply_source(a, message, client) is not None)
                 else:
-                    embed_info = ""
-                    if ephemeral_msg.embeds:
-                        e = ephemeral_msg.embeds[0]
-                        embed_info = f" | Embed Title: {e.title} | Desc: {e.description[:100]}"
-                    self.log(f"Ephemeral received but unknown type. Content: '{ephemeral_msg.content}'{embed_info} | Message ID: {message.id} | Account: {client.user.name}", "DEBUG")
-                    return False
+                    coro = client.wait_for("raw_reaction_remove", timeout=remaining,
+                                           check=lambda p: p.message_id == message.id and p.user_id == client.user.id)
+                pending[asyncio.ensure_future(coro)] = kind
 
-            except asyncio.TimeoutError:
-                self.log(f"Listener timed out. No ephemeral response detected. Account {client.user.name}", "DEBUG")
-                return False
+            arm("message")
+            arm("edit")
+            if method == "reaction":
+                arm("reaction")
+
+            try:
+                while pending:
+                    done, _ = await asyncio.wait(list(pending), return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        kind = pending.pop(task)
+                        try:
+                            result = task.result()
+                        except (asyncio.TimeoutError, asyncio.CancelledError):
+                            continue
+                        except Exception as e:
+                            self.log(f"Entry check listener error ({kind}): {e} | Account: {client.user.name}", "DEBUG")
+                            continue
+
+                        if kind == "reaction":
+                            self.log(f"Entry reaction was removed by the bot | Message ID: {message.id} | Account: {client.user.name}", "INFO")
+                            return "removed", None, "reaction"
+
+                        reply = result[1] if kind == "edit" else result
+                        source = self._entry_reply_source(reply, message, client)
+                        verdict = self.classify_entry_reply(reply)
+                        if not verdict and kind == "message":
+                            # Deferred replies fill in their embeds a moment later.
+                            await asyncio.sleep(2.0)
+                            verdict = self.classify_entry_reply(reply)
+                        if verdict:
+                            self.log(f"Entry {verdict} via {source} ({reply.id}) | Message ID: {message.id} | Account: {client.user.name}", "INFO")
+                            return verdict, reply, source
+
+                        embed_info = ""
+                        embeds = gw_message_embeds(reply)
+                        if embeds:
+                            e = embeds[0]
+                            embed_info = f" | Embed Title: {e.title} | Desc: {(e.description or '')[:100]}"
+                        self.log(f"Bot reply ({source}) not a denial. Content: '{reply.content}'{embed_info} | Message ID: {message.id} | Account: {client.user.name}", "DEBUG")
+                        arm(kind)
+            finally:
+                for task in pending:
+                    task.cancel()
+
+            if method == "reaction":
+                # Reaction-remove events are not always delivered (large servers),
+                # so confirm the reaction is still there.
+                try:
+                    fresh = await message.channel.fetch_message(message.id)
+                    if not any(getattr(r, "me", False) for r in (fresh.reactions or [])):
+                        self.log(f"Entry reaction no longer present after check window | Message ID: {message.id} | Account: {client.user.name}", "INFO")
+                        return "removed", None, "reaction"
+                except Exception as e:
+                    self.log(f"Entry reaction re-check failed: {e} | Message ID: {message.id} | Account: {client.user.name}", "DEBUG")
+
+            return None, None, None
+
+        async def report_entry_issue(self, verdict, reply, source, message, client):
+            source_label = self.ENTRY_SOURCE_LABELS.get(source, "Bot reply")
+            bot_name = message.author.name
+            guild = message.guild
+
+            if verdict == "captcha":
+                self.log(f"Captcha message detected! Message ID: {reply.id} | Account: {client.user.name}", "INFO")
+                await self.update_stats("captcha", str(message.author.id))
+
+                captcha_url = None
+                try:
+                    if reply.components and hasattr(reply.components[0], 'children'):
+                        button = reply.components[0].children[0]
+                        if hasattr(button, 'url'): captcha_url = button.url
+                except Exception:
+                    pass
+
+                desc_parts = [f"A giveaway requires manual verification.", f"**Bot:** {bot_name}", f"**Server:** {guild.name if guild else 'DM'}", f"**Source:** {source_label}"]
+                if captcha_url: desc_parts.append(f"\n**[Click Here to Verify]({captcha_url})**")
+
+                _create_task(self.send_unified_webhook(
+                    title="Captcha Required!",
+                    description="\n".join(desc_parts),
+                    color=0xFFA500, mention_type="captcha",
+                    footer_text=f"Giveaway Joiner V{__version__} • Captcha",
+                    message=reply if source != "dm" else message,
+                    client=client
+                ))
+                if hasattr(self.bot, '_giveaway_joiner_tab'):
+                    self.bot._giveaway_joiner_tab.toast(type="INFO", title="Captcha required", description=f"Bot {bot_name} requires verification.")
+                return
+
+            self.log(f"Entry Denied by Requirements ({source_label})! Message ID: {message.id} | Account: {client.user.name}", "WARNING")
+            await self.update_stats("filtered", str(message.author.id))
+
+            if verdict == "removed":
+                reason = "The bot removed the entry reaction (requirements not met)."
+            else:
+                reason = "Requirements not met."
+                embeds = gw_message_embeds(reply)
+                if embeds:
+                    embed = embeds[0]
+                    reason = embed.description or embed.title or reason
+                    if embed.fields:
+                        field_info = "\n".join([f"**{self._safe_field_name(f)}:** {self._safe_field_val(f)}" for f in embed.fields])
+                        if field_info:
+                            reason += "\n" + field_info
+                elif reply.content:
+                    reason = reply.content
+                reason = reason.replace("**", "")
+                if len(reason) > 400:
+                    reason = reason[:397] + "..."
+
+            _create_task(self.send_unified_webhook(
+                title="Entry Denied (Requirements)",
+                description=f"**Bot:** {bot_name}\n**Source:** {source_label}\n**Reason:** {reason}\n**Message ID:** ```{message.id}```",
+                color=0xFF0000,
+                mention_type="requirements",
+                message=message if verdict == "removed" or source == "dm" else reply,
+                client=client
+            ))
+            if hasattr(self.bot, '_giveaway_joiner_tab'):
+                self.bot._giveaway_joiner_tab.toast(type="ERROR", title="Entry denied", description=f"{bot_name}: {source_label}")
+
+        # Kept under its old name: the button join path starts this before clicking.
+        async def wait_for_captcha_task(self, message, client):
+            try:
+                verdict, reply, source = await self.watch_entry_outcome(message, client, method="button")
+                if not verdict:
+                    self.log(f"Entry check passed. Account {client.user.name} | Message ID: {message.id}", "DEBUG")
+                    return None
+                await self.report_entry_issue(verdict, reply, source, message, client)
+                return verdict
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
                 self.log(f"Error in wait_for_captcha_task: {e} | Message ID: {message.id} | Account: {client.user.name}", "ERROR")
                 traceback.print_exc()
-                return False
+                return None
+
+        async def confirm_reaction_entry(self, message, embed, prize, client, join_type):
+            """True if the reaction entry stands. On denial, reports it and records the giveaway so it is not retried."""
+            if join_type == "already_joined":
+                return True
+            try:
+                verdict, reply, source = await self.watch_entry_outcome(message, client, method="reaction")
+            except Exception as e:
+                self.log(f"Reaction entry check error: {e} | Message ID: {message.id} | Account: {client.user.name}", "ERROR")
+                return True
+            if not verdict:
+                return True
+            await self.report_entry_issue(verdict, reply, source, message, client)
+            if verdict != "captcha":
+                await self.record_joined_giveaway(message, embed, prize, client, entry_method="reaction")
+            return False
 
         def is_captcha_message(self, message):
             try:
@@ -2830,7 +2983,7 @@ def giveaway_Joiner():
                     if hasattr(embed, 'author') and embed.author and embed.author.name:
                         embed_author = (embed.author.name or "").lower()
 
-                full_text = f"{content} {embed_title} {embed_desc} {embed_author}"
+                full_text = f"{content} {embed_title} {embed_desc} {embed_author}".replace("’", "'")
 
                 for keyword in self.DENIAL_KEYWORDS:
                     if keyword in full_text:
@@ -3923,7 +4076,9 @@ def giveaway_Joiner():
                 
                 if method == "reaction_only":
                         reaction_success, join_type = await self.add_giveaway_reaction(message, client, skip_delay=True)
-                        if reaction_success:
+                        if reaction_success and not await self.confirm_reaction_entry(message, embed, prize, client, join_type):
+                            pass
+                        elif reaction_success:
                             join_was_successful = True
                             
                             # Refetch message to get updated data for probability
@@ -3978,8 +4133,11 @@ def giveaway_Joiner():
                         async def handle_join_completion():
                             try:
                                 issue_detected = await captcha_task
-                                
-                                if not issue_detected:
+
+                                if issue_detected in ("denied", "removed"):
+                                    # Remember it so later edits of the giveaway don't re-enter.
+                                    await self.record_joined_giveaway(message, embed, prize, client, entry_method="button")
+                                elif not issue_detected:
                                     msg_latest = message
                                     embed_latest = embed
                                     try:
@@ -4014,9 +4172,11 @@ def giveaway_Joiner():
                         if captcha_task: captcha_task.cancel()
                         self.log(f"Join Worker: Button click failed - attempting reaction fallback | Message ID: {message.id} | Account: {client.user.name}", "INFO")
                         reaction_success, join_type = await self.add_giveaway_reaction(message, client, skip_delay=True)
-                        if reaction_success:
+                        if reaction_success and not await self.confirm_reaction_entry(message, embed, prize, client, join_type):
+                            pass
+                        elif reaction_success:
                             join_was_successful = True
-                            
+
                             # Refetch message to get updated data for probability
                             try:
                                 await asyncio.sleep(1.5)
